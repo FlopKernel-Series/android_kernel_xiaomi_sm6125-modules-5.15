@@ -45,6 +45,7 @@ endif
 ccflags-y += -I$(KGSL_PATH) -I$(KGSL_PATH)/include/linux -I$(KGSL_PATH)/include -I$(KERNEL_SRC)/drivers/devfreq -I$(KERNEL_SRC)/drivers/iommu
 
 obj-$(CONFIG_QCOM_KGSL) += msm_kgsl.o
+obj-$(CONFIG_ADRENO_IDLER) += adreno_idler.o
 
 msm_kgsl-y = \
 	kgsl.o \
