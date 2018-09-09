@@ -20,6 +20,7 @@
 #include "dsi_panel.h"
 #include "sde_hw_color_proc_common_v4.h"
 #ifdef CONFIG_DRM_MSM_KCAL_CTRL
+#include <linux/atomic.h>
 #include "sde_hw_kcal_ctrl.h"
 #endif
 
@@ -2260,6 +2261,84 @@ static void _sde_clear_ltm_merge_mode(struct sde_crtc *sde_crtc)
 	spin_unlock_irqrestore(&sde_crtc->ltm_lock, irq_flags);
 }
 
+#ifdef CONFIG_DRM_MSM_KCAL_CTRL
+static atomic_t g_kcal_dirty = ATOMIC_INIT(0);
+static bool g_kcal_ever_written;
+
+void kcal_force_update(void)
+{
+	WRITE_ONCE(g_kcal_ever_written, true);
+	atomic_set(&g_kcal_dirty, 1);
+}
+EXPORT_SYMBOL(kcal_force_update);
+
+static struct sde_cp_node *_sde_cp_find_feature_node(struct sde_crtc *sde_crtc,
+						     u32 feature)
+{
+	struct sde_cp_node *node;
+
+	list_for_each_entry(node, &sde_crtc->cp_feature_list, cp_feature_list) {
+		if (node->feature == feature)
+			return node;
+	}
+	return NULL;
+}
+
+static void _sde_cp_apply_kcal(struct sde_crtc *sde_crtc, bool *set_dspp_flush)
+{
+	struct sde_hw_kcal *kcal = sde_hw_kcal_get();
+	struct sde_cp_node *pcc_node, *hsic_node;
+	struct sde_hw_cp_cfg pcc_cfg, hsic_cfg;
+	bool pcc_en = false, hsic_en = false;
+	u32 i, num_mixers = sde_crtc->num_mixers;
+
+	pcc_node = _sde_cp_find_feature_node(sde_crtc, SDE_CP_CRTC_DSPP_PCC);
+	if (pcc_node)
+		_sde_cp_get_cached_payload(pcc_node, &pcc_cfg, &pcc_en);
+	else
+		memset(&pcc_cfg, 0, sizeof(pcc_cfg));
+
+	hsic_node = _sde_cp_find_feature_node(sde_crtc, SDE_CP_CRTC_DSPP_HSIC);
+	if (hsic_node)
+		_sde_cp_get_cached_payload(hsic_node, &hsic_cfg, &hsic_en);
+	else
+		memset(&hsic_cfg, 0, sizeof(hsic_cfg));
+
+	pcc_cfg.num_of_mixers = num_mixers;
+	hsic_cfg.num_of_mixers = num_mixers;
+	for (i = 0; i < num_mixers && i < DSPP_MAX; i++) {
+		pcc_cfg.dspp[i] = sde_crtc->mixers[i].hw_dspp;
+		hsic_cfg.dspp[i] = sde_crtc->mixers[i].hw_dspp;
+	}
+
+	for (i = 0; i < num_mixers; i++) {
+		struct sde_hw_dspp *hw_dspp = sde_crtc->mixers[i].hw_dspp;
+
+		if (!hw_dspp)
+			continue;
+		pcc_cfg.ctl = sde_crtc->mixers[i].hw_ctl;
+		hsic_cfg.ctl = sde_crtc->mixers[i].hw_ctl;
+
+		if (kcal->enabled) {
+			if (hw_dspp->ops.setup_pcc) {
+				_set_dspp_pcc_feature(hw_dspp, &pcc_cfg,
+						      sde_crtc);
+				*set_dspp_flush = true;
+			}
+		} else {
+			if (hw_dspp->ops.setup_pcc) {
+				hw_dspp->ops.setup_pcc(hw_dspp, &pcc_cfg);
+				*set_dspp_flush = true;
+			}
+			if (hw_dspp->ops.setup_pa_hsic) {
+				hw_dspp->ops.setup_pa_hsic(hw_dspp, &hsic_cfg);
+				*set_dspp_flush = true;
+			}
+		}
+	}
+}
+#endif
+
 void sde_cp_crtc_apply_properties(struct drm_crtc *crtc)
 {
 	struct sde_crtc *sde_crtc = NULL;
@@ -2271,6 +2350,9 @@ void sde_cp_crtc_apply_properties(struct drm_crtc *crtc)
 	bool need_flush = false;
 	struct sde_crtc_state *cstate;
 	bool disable_pending_cp = false;
+#ifdef CONFIG_DRM_MSM_KCAL_CTRL
+	bool kcal_dirty = atomic_read(&g_kcal_dirty) != 0;
+#endif
 
 	if (!crtc || !crtc->dev) {
 		DRM_ERROR("invalid crtc %pK dev %pK\n", crtc,
@@ -2305,7 +2387,11 @@ void sde_cp_crtc_apply_properties(struct drm_crtc *crtc)
 	if (list_empty(&sde_crtc->cp_dirty_list) &&
 			list_empty(&sde_crtc->ad_dirty) &&
 			list_empty(&sde_crtc->ad_active) &&
-			list_empty(&sde_crtc->cp_active_list)) {
+			list_empty(&sde_crtc->cp_active_list)
+#ifdef CONFIG_DRM_MSM_KCAL_CTRL
+			&& !kcal_dirty
+#endif
+			) {
 		DRM_DEBUG_DRIVER("all lists are empty\n");
 		goto exit;
 	}
@@ -2342,6 +2428,11 @@ void sde_cp_crtc_apply_properties(struct drm_crtc *crtc)
 		_sde_cp_crtc_commit_feature(prop_node, sde_crtc);
 		set_dspp_flush = true;
 	}
+
+#ifdef CONFIG_DRM_MSM_KCAL_CTRL
+	if (atomic_xchg(&g_kcal_dirty, 0))
+		_sde_cp_apply_kcal(sde_crtc, &set_dspp_flush);
+#endif
 
 	for (i = 0; i < num_mixers; i++) {
 		ctl = sde_crtc->mixers[i].hw_ctl;
@@ -2876,6 +2967,11 @@ void sde_cp_crtc_suspend(struct drm_crtc *crtc)
 	}
 
 	sde_cp_crtc_mark_features_dirty(crtc);
+
+#ifdef CONFIG_DRM_MSM_KCAL_CTRL
+	if (READ_ONCE(g_kcal_ever_written) && sde_hw_kcal_get()->enabled)
+		atomic_set(&g_kcal_dirty, 1);
+#endif
 
 	spin_lock_irqsave(&sde_crtc->ltm_lock, irq_flags);
 	sde_crtc->ltm_hist_en = false;
