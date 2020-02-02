@@ -19,6 +19,9 @@
 #include "sde_core_irq.h"
 #include "dsi_panel.h"
 #include "sde_hw_color_proc_common_v4.h"
+#ifdef CONFIG_DRM_MSM_KCAL_CTRL
+#include "sde_hw_kcal_ctrl.h"
+#endif
 
 struct sde_cp_node {
 	u32 property_id;
@@ -252,10 +255,53 @@ static int _set_dspp_pcc_feature(struct sde_hw_dspp *hw_dspp,
 {
 	int ret = 0;
 
-	if (!hw_dspp || !hw_dspp->ops.setup_pcc)
+	if (!hw_dspp || !hw_dspp->ops.setup_pcc) {
 		ret = -EINVAL;
-	else
+	} else {
+#ifdef CONFIG_DRM_MSM_KCAL_CTRL
+		struct sde_hw_kcal *kcal = sde_hw_kcal_get();
+
+		if (kcal && kcal->enabled) {
+			struct sde_hw_cp_cfg local_cfg = *hw_cfg;
+			struct drm_msm_pcc local_pcc;
+
+			if (hw_cfg->payload &&
+			    hw_cfg->len == sizeof(local_pcc)) {
+				memcpy(&local_pcc, hw_cfg->payload,
+				       sizeof(local_pcc));
+			} else {
+				memset(&local_pcc, 0, sizeof(local_pcc));
+				local_pcc.r.r = 0x8000;
+				local_pcc.g.g = 0x8000;
+				local_pcc.b.b = 0x8000;
+			}
+
+			local_pcc.r.r = (u32)(((u64)local_pcc.r.r *
+					kcal->pcc.red) >> 8);
+			local_pcc.g.g = (u32)(((u64)local_pcc.g.g *
+					kcal->pcc.green) >> 8);
+			local_pcc.b.b = (u32)(((u64)local_pcc.b.b *
+					kcal->pcc.blue) >> 8);
+
+			local_cfg.payload = &local_pcc;
+			local_cfg.len = sizeof(local_pcc);
+			hw_dspp->ops.setup_pcc(hw_dspp, &local_cfg);
+
+			if (hw_dspp->ops.setup_pa_hsic) {
+				struct drm_msm_pa_hsic hsic_cfg =
+					sde_hw_kcal_hsic_struct();
+				struct sde_hw_cp_cfg hsic_hw_cfg = *hw_cfg;
+
+				hsic_hw_cfg.payload = &hsic_cfg;
+				hsic_hw_cfg.len = sizeof(hsic_cfg);
+				hw_dspp->ops.setup_pa_hsic(hw_dspp,
+							   &hsic_hw_cfg);
+			}
+			return 0;
+		}
+#endif
 		hw_dspp->ops.setup_pcc(hw_dspp, hw_cfg);
+	}
 	return ret;
 }
 
@@ -291,6 +337,10 @@ static int _set_dspp_hsic_feature(struct sde_hw_dspp *hw_dspp,
 {
 	int ret = 0;
 
+#ifdef CONFIG_DRM_MSM_KCAL_CTRL
+	if (sde_hw_kcal_get()->enabled)
+		return 0;
+#endif
 	if (!hw_dspp || !hw_dspp->ops.setup_pa_hsic)
 		ret = -EINVAL;
 	else
