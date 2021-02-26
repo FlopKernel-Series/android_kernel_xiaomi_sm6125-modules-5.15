@@ -12,7 +12,6 @@
 
 #ifdef CONFIG_QCOM_KGSL_FENCE_TRACE
 static const char * const kgsl_fence_trace_events[] = {
-	"adreno_cmdbatch_submitted",
 	"adreno_cmdbatch_retired",
 	"syncpoint_fence",
 	"syncpoint_fence_expire",
