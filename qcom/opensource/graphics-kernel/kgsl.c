@@ -5,6 +5,7 @@
  */
 
 #include <uapi/linux/sched/types.h>
+#include <linux/sched/prio.h>
 #include <linux/bitfield.h>
 #include <linux/ctype.h>
 #include <linux/debugfs.h>
@@ -5043,6 +5044,8 @@ int kgsl_device_platform_probe(struct kgsl_device *device)
 		dev_err(device->dev, "Failed to create events worker ret=%d\n", status);
 		goto error_pwrctrl_close;
 	}
+
+	set_user_nice(device->events_worker->task, MIN_NICE);
 
 	status = kgsl_reclaim_init();
 	if (status)
