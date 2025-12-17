@@ -54,7 +54,7 @@ static DEFINE_SPINLOCK(suspend_lock);
 
 #define TAG "msm_adreno_tz: "
 
-static unsigned int adrenoboost = 1;
+static unsigned int adrenoboost = 2; // Medium
 static u64 suspend_time;
 static u64 suspend_start;
 static unsigned long acc_total, acc_relative_busy;
@@ -412,7 +412,7 @@ static int tz_get_target_freq(struct devfreq *devfreq, unsigned long *freq)
 
 	// scale busy time up based on adrenoboost parameter, only if MIN_BUSY exceeded...
 	if ((unsigned int)(priv->bin.busy_time + stats->busy_time) >= MIN_BUSY) {
-		priv->bin.busy_time += stats->busy_time * (1 + (adrenoboost*3)/2);
+		priv->bin.busy_time += stats->busy_time * (adrenoboost + 1);
 	} else {
 		priv->bin.busy_time += stats->busy_time;
 	}
