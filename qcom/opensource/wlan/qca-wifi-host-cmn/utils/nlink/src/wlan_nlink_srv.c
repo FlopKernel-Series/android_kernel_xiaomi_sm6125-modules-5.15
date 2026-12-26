@@ -166,12 +166,10 @@ int nl_srv_bcast(struct sk_buff *skb)
 
 	if (nl_srv_is_initialized() == 0) {
 		err = cnss_logger_nl_bcast(skb, WLAN_NLINK_MCAST_GRP_ID, flags);
-		if ((err < 0) && (err != -ESRCH)) {
+		if ((err < 0) && (err != -ESRCH))
 			QDF_TRACE(QDF_MODULE_ID_HDD, QDF_TRACE_LEVEL_WARN,
 				  "NLINK: netlink_broadcast failed err = %d",
 				   err);
-			dev_kfree_skb(skb);
-		}
 	}
 	else
 		dev_kfree_skb(skb);
@@ -657,12 +655,10 @@ int nl_srv_bcast(struct sk_buff *skb)
 	if (nl_srv_sock) {
 		err = netlink_broadcast(nl_srv_sock, skb, 0,
 					WLAN_NLINK_MCAST_GRP_ID, flags);
-		if ((err < 0) && (err != -ESRCH)) {
+		if ((err < 0) && (err != -ESRCH))
 			QDF_TRACE(QDF_MODULE_ID_HDD, QDF_TRACE_LEVEL_WARN,
 				  "NLINK: netlink_broadcast failed err = %d",
 				   err);
-			dev_kfree_skb(skb);
-		}
 	} else
 		dev_kfree_skb(skb);
 	return err;
