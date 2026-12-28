@@ -17,6 +17,11 @@
 #include <soc/swr-common.h>
 #include <dsp/digital-cdc-rsc-mgr.h>
 #include <linux/ratelimit.h>
+#ifdef CONFIG_SOUND_CONTROL
+#include <linux/kobject.h>
+#include <linux/mutex.h>
+#include <linux/sysfs.h>
+#endif
 #include "bolero-cdc.h"
 #include "internal.h"
 #include "bolero-clk-rsc.h"
@@ -1174,6 +1179,171 @@ int bolero_register_event_listener(struct snd_soc_component *component,
 }
 EXPORT_SYMBOL(bolero_register_event_listener);
 
+#ifdef CONFIG_SOUND_CONTROL
+#define SC_HP_GAIN_MIN		(-40)
+#define SC_HP_GAIN_MAX		20
+#define SC_MIC_GAIN_MIN		(-10)
+#define SC_MIC_GAIN_MAX		20
+
+static DEFINE_MUTEX(sound_control_lock);
+static struct snd_soc_component *sound_control_component;
+static struct kobject *sound_control_kobj;
+
+static bool sc_gain_valid(int val, int min, int max)
+{
+	return val >= min && val <= max;
+}
+
+static int sc_read_gain(unsigned int reg, int *val)
+{
+	mutex_lock(&sound_control_lock);
+	if (!sound_control_component) {
+		mutex_unlock(&sound_control_lock);
+		return -ENODEV;
+	}
+	*val = (s8)snd_soc_component_read(sound_control_component, reg);
+	mutex_unlock(&sound_control_lock);
+	return 0;
+}
+
+static int sc_write_gain(unsigned int reg, int val)
+{
+	int ret;
+
+	mutex_lock(&sound_control_lock);
+	if (!sound_control_component) {
+		mutex_unlock(&sound_control_lock);
+		return -ENODEV;
+	}
+	ret = snd_soc_component_write(sound_control_component, reg, (u8)val);
+	mutex_unlock(&sound_control_lock);
+	return ret;
+}
+
+static ssize_t headphone_gain_show(struct kobject *kobj,
+				   struct kobj_attribute *attr, char *buf)
+{
+	int left, right, ret;
+
+	ret = sc_read_gain(BOLERO_CDC_RX_RX0_RX_VOL_CTL, &left);
+	if (ret)
+		return ret;
+	ret = sc_read_gain(BOLERO_CDC_RX_RX1_RX_VOL_CTL, &right);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "%d %d\n", left, right);
+}
+
+static ssize_t headphone_gain_store(struct kobject *kobj,
+				    struct kobj_attribute *attr,
+				    const char *buf, size_t count)
+{
+	int left, right, ret;
+
+	if (sscanf(buf, "%d %d", &left, &right) != 2)
+		return -EINVAL;
+	if (!sc_gain_valid(left, SC_HP_GAIN_MIN, SC_HP_GAIN_MAX) ||
+	    !sc_gain_valid(right, SC_HP_GAIN_MIN, SC_HP_GAIN_MAX))
+		return -EINVAL;
+
+	ret = sc_write_gain(BOLERO_CDC_RX_RX0_RX_VOL_CTL, left);
+	if (ret)
+		return ret;
+	ret = sc_write_gain(BOLERO_CDC_RX_RX1_RX_VOL_CTL, right);
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static ssize_t mic_gain_show(struct kobject *kobj,
+			     struct kobj_attribute *attr, char *buf)
+{
+	int gain, ret;
+
+	ret = sc_read_gain(BOLERO_CDC_TX1_TX_VOL_CTL, &gain);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "%d\n", gain);
+}
+
+static ssize_t mic_gain_store(struct kobject *kobj,
+			      struct kobj_attribute *attr,
+			      const char *buf, size_t count)
+{
+	int gain, ret;
+
+	ret = kstrtoint(buf, 10, &gain);
+	if (ret)
+		return ret;
+	if (!sc_gain_valid(gain, SC_MIC_GAIN_MIN, SC_MIC_GAIN_MAX))
+		return -EINVAL;
+
+	ret = sc_write_gain(BOLERO_CDC_TX1_TX_VOL_CTL, gain);
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static struct kobj_attribute headphone_gain_attribute =
+	__ATTR(headphone_gain, 0664, headphone_gain_show, headphone_gain_store);
+static struct kobj_attribute mic_gain_attribute =
+	__ATTR(mic_gain, 0664, mic_gain_show, mic_gain_store);
+
+static struct attribute *sound_control_attrs[] = {
+	&headphone_gain_attribute.attr,
+	&mic_gain_attribute.attr,
+	NULL,
+};
+
+static const struct attribute_group sound_control_attr_group = {
+	.attrs = sound_control_attrs,
+};
+
+static int bolero_sound_control_init(struct snd_soc_component *component)
+{
+	struct kobject *kobj;
+	int ret;
+
+	kobj = kobject_create_and_add("sound_control", kernel_kobj);
+	if (!kobj)
+		return -ENOMEM;
+
+	ret = sysfs_create_group(kobj, &sound_control_attr_group);
+	if (ret) {
+		kobject_put(kobj);
+		return ret;
+	}
+
+	mutex_lock(&sound_control_lock);
+	sound_control_component = component;
+	sound_control_kobj = kobj;
+	mutex_unlock(&sound_control_lock);
+
+	return 0;
+}
+
+static void bolero_sound_control_exit(void)
+{
+	struct kobject *kobj;
+
+	mutex_lock(&sound_control_lock);
+	kobj = sound_control_kobj;
+	sound_control_kobj = NULL;
+	sound_control_component = NULL;
+	mutex_unlock(&sound_control_lock);
+
+	if (!kobj)
+		return;
+
+	sysfs_remove_group(kobj, &sound_control_attr_group);
+	kobject_put(kobj);
+}
+#endif
+
 static int bolero_soc_codec_probe(struct snd_soc_component *component)
 {
 	struct bolero_priv *priv = dev_get_drvdata(component->dev);
@@ -1222,6 +1392,15 @@ static int bolero_soc_codec_probe(struct snd_soc_component *component)
 	}
 	priv->component = component;
 
+#ifdef CONFIG_SOUND_CONTROL
+	ret = bolero_sound_control_init(component);
+	if (ret) {
+		dev_warn(component->dev, "%s: sound_control init failed: %d\n",
+			 __func__, ret);
+		ret = 0;
+	}
+#endif
+
 	ret = snd_event_client_register(priv->dev, &bolero_ssr_ops, priv);
 	if (!ret) {
 		snd_event_notify(priv->dev, SND_EVENT_UP);
@@ -1229,11 +1408,17 @@ static int bolero_soc_codec_probe(struct snd_soc_component *component)
 		dev_err(component->dev,
 			"%s: Registration with SND event FWK failed ret = %d\n",
 			__func__, ret);
-		goto err;
+		goto err_sound_control;
 	}
 
 	dev_dbg(component->dev, "%s: bolero soc codec probe success\n",
 		__func__);
+	return 0;
+
+err_sound_control:
+#ifdef CONFIG_SOUND_CONTROL
+	bolero_sound_control_exit();
+#endif
 err:
 	return ret;
 }
@@ -1243,6 +1428,9 @@ static void bolero_soc_codec_remove(struct snd_soc_component *component)
 	struct bolero_priv *priv = dev_get_drvdata(component->dev);
 	int macro_idx;
 
+#ifdef CONFIG_SOUND_CONTROL
+	bolero_sound_control_exit();
+#endif
 	snd_event_client_deregister(priv->dev);
 	/* call exit for supported macros */
 	for (macro_idx = START_MACRO; macro_idx < MAX_MACRO; macro_idx++)

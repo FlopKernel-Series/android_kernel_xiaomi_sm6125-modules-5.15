@@ -41,6 +41,7 @@
 #define CONFIG_DIGITAL_CDC_RSC_MGR 1
 #define CONFIG_SND_SOC_MAX98937 1
 #define CONFIG_MACH_XIAOMI_C3J 1
+#define CONFIG_SOUND_CONTROL 1
 #define snd_soc_component_read32 snd_soc_component_read
 #define kzfree kfree_sensitive
 #define devm_ioremap_nocache devm_ioremap
