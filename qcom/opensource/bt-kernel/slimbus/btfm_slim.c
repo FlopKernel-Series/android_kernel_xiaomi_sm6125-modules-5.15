@@ -23,6 +23,9 @@
 #include "btfm_slim.h"
 #include "btfm_slim_slave.h"
 #include "btfm_slim_hw_interface.h"
+#if defined(CONFIG_FM_INSIDE_LAN)
+#include <sound/fm_lan.h>
+#endif
 
 #define DELAY_FOR_PORT_OPEN_MS (200)
 #define SLIM_MANF_ID_QCOM	0x217
@@ -649,6 +652,14 @@ static int btfm_slim_probe(struct slim_device *slim)
 	BTFMSLIM_ERR("is_laddr_valid is true");
 	if (!slim->ctrl)
 		return -EINVAL;
+
+#if defined(CONFIG_FM_INSIDE_LAN)
+	ret = gpio_request(g_fm_lan_gpio, "g_fm_lan_gpio");
+	if (ret) {
+		BTFMSLIM_ERR("request fm lan gpio97 failed: ret = %d", ret);
+		return ret;
+	}
+#endif
 
 	/* Allocation btfmslim data pointer */
 	btfm_slim = kzalloc(sizeof(struct btfmslim), GFP_KERNEL);

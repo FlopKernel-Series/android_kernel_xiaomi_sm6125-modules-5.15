@@ -21,9 +21,39 @@
 #include <sound/soc-dapm.h>
 #include <sound/tlv.h>
 #include "btfm_slim.h"
+#if defined(CONFIG_FM_INSIDE_LAN)
+#include <sound/fm_lan.h>
+#endif
 
 static int bt_soc_enable_status;
 int btfm_feedback_ch_setting;
+
+#if defined(CONFIG_FM_INSIDE_LAN)
+static bool g_is_headset_on;
+static bool g_fm_state;
+
+void headset_status_change(bool status)
+{
+	if (gpio_is_valid(g_fm_lan_gpio)) {
+		if (!status) {
+			g_is_headset_on = false;
+			if (g_fm_state) {
+				fm_lan_power_set(1);
+				gpio_direction_output(g_fm_lan_gpio, 1);
+				BTFMSLIM_ERR("headset plug out so we need enable fm lan gpio97");
+			}
+		} else {
+			fm_lan_power_set(0);
+			gpio_direction_output(g_fm_lan_gpio, 0);
+			g_is_headset_on = true;
+			BTFMSLIM_ERR("headset plug in so we need disable fm lan gpio97");
+		}
+	} else {
+		BTFMSLIM_ERR("fm lan gpio97 is invalid");
+	}
+}
+EXPORT_SYMBOL(headset_status_change);
+#endif
 
 static int btfm_slim_codec_write(struct snd_soc_component *codec,
 			unsigned int reg, unsigned int value)
@@ -121,6 +151,14 @@ static void btfm_slim_dai_shutdown(struct snd_pcm_substream *substream,
 		nchan = 2;
 		ch = btfmslim->tx_chs;
 		rxport = 0;
+#if defined(CONFIG_FM_INSIDE_LAN)
+		g_fm_state = false;
+		if (!g_is_headset_on) {
+			fm_lan_power_set(0);
+			gpio_direction_output(g_fm_lan_gpio, 0);
+			BTFMSLIM_ERR("fm-inside-lan disable lan gpio output");
+		}
+#endif
 		break;
 	case BTFM_BT_SCO_SLIM_TX:
 		ch = btfmslim->tx_chs;
@@ -190,6 +228,18 @@ static int btfm_slim_dai_prepare(struct snd_pcm_substream *substream,
 		nchan = 2;
 		ch = btfmslim->tx_chs;
 		rxport = 0;
+#if defined(CONFIG_FM_INSIDE_LAN)
+		g_fm_state = true;
+		if (!g_is_headset_on && gpio_is_valid(g_fm_lan_gpio)) {
+			ret = gpio_direction_output(g_fm_lan_gpio, 1);
+			if (ret < 0) {
+				BTFMSLIM_ERR("failed to set FM LAN gpio direction: %d", ret);
+				return ret;
+			}
+			fm_lan_power_set(1);
+			BTFMSLIM_ERR("fm-inside-lan enable lan gpio output");
+		}
+#endif
 		break;
 	case BTFM_BT_SCO_SLIM_TX:
 		ch = btfmslim->tx_chs;
