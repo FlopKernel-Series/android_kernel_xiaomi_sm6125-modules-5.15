@@ -2031,7 +2031,6 @@ enum {
 		_IOWR('U', 0x14, struct lsm_params_get_info_32),
 };
 
-#if IS_ENABLED(CONFIG_AUDIO_QGKI)
 static int msm_lsm_ioctl_compat(struct snd_pcm_substream *substream,
 			  unsigned int cmd, void __user *arg)
 {
@@ -2040,9 +2039,6 @@ static int msm_lsm_ioctl_compat(struct snd_pcm_substream *substream,
 	struct snd_soc_pcm_runtime *rtd;
 	int err = 0;
 	u32 size = 0;
-
-	if (PCM_RUNTIME_CHECK(substream))
-		return -ENXIO;
 
 	if (!substream || !substream->private_data) {
 		pr_err("%s: Invalid %s\n", __func__,
@@ -2304,7 +2300,7 @@ static int msm_lsm_ioctl_compat(struct snd_pcm_substream *substream,
 		struct snd_lsm_module_params_32 p_data_32;
 		struct snd_lsm_module_params p_data;
 		u8 *params32;
-		size_t expected_size = 0, count;
+		size_t stride, expected_size = 0, count;
 		struct lsm_params_info_32 *p_info_32 = NULL;
 		struct lsm_params_info_v2_32 *p_info_v2_32 = NULL;
 		struct lsm_params_info_v2 p_info;
@@ -2340,9 +2336,15 @@ static int msm_lsm_ioctl_compat(struct snd_pcm_substream *substream,
 			goto done;
 		}
 
-		expected_size = (cmd == SNDRV_LSM_SET_MODULE_PARAMS_32) ?
-					p_data.num_params * sizeof(struct lsm_params_info_32) :
-					p_data.num_params * sizeof(struct lsm_params_info_v2_32);
+		stride = (cmd == SNDRV_LSM_SET_MODULE_PARAMS_32) ?
+				sizeof(struct lsm_params_info_32) :
+				sizeof(struct lsm_params_info_v2_32);
+		/* userspace built against LSM uapi 0.3.1 has no model_id */
+		if (cmd == SNDRV_LSM_SET_MODULE_PARAMS_V2_32 && p_data.num_params &&
+		    p_data.data_size == p_data.num_params *
+				offsetof(struct lsm_params_info_v2_32, model_id))
+			stride = offsetof(struct lsm_params_info_v2_32, model_id);
+		expected_size = p_data.num_params * stride;
 
 		if (p_data.data_size != expected_size) {
 			dev_err(rtd->dev,
@@ -2399,13 +2401,14 @@ static int msm_lsm_ioctl_compat(struct snd_pcm_substream *substream,
 				/* set sound model id to 0 for backward compatibility */
 				p_info.model_id = 0;
 
-				if (LSM_REG_MULTI_SND_MODEL == p_info_v2_32->param_type ||
-				    LSM_DEREG_MULTI_SND_MODEL == p_info_v2_32->param_type ||
-				    LSM_MULTI_SND_MODEL_CONFIDENCE_LEVELS ==
-								p_info_v2_32->param_type)
+				if (stride == sizeof(*p_info_v2_32) &&
+				    (LSM_REG_MULTI_SND_MODEL == p_info_v2_32->param_type ||
+				     LSM_DEREG_MULTI_SND_MODEL == p_info_v2_32->param_type ||
+				     LSM_MULTI_SND_MODEL_CONFIDENCE_LEVELS ==
+								p_info_v2_32->param_type))
 					p_info.model_id = p_info_v2_32->model_id;
 
-				p_info_v2_32++;
+				p_info_v2_32 = (void *)p_info_v2_32 + stride;
 			}
 
 			err = msm_lsm_process_params(substream, &p_info);
@@ -2538,9 +2541,8 @@ done:
 	mutex_unlock(&prtd->lsm_api_lock);
 	return err;
 }
-#endif /* CONFIG_AUDIO_QGKI */
 #else
-#define msm_lsm_ioctl_compat NULL
+#define msm_lsm_ioctl_compat msm_lsm_ioctl
 #endif
 
 static int msm_lsm_ioctl(struct snd_pcm_substream *substream,
@@ -3201,11 +3203,12 @@ static int msm_lsm_close(struct snd_pcm_substream *substream)
 		pr_err("%s: Invalid private_data", __func__);
 		return -EINVAL;
 	}
+	rtd = substream->private_data;
+	component = snd_soc_rtdcom_lookup(rtd, DRV_NAME);
 	if (!component || !component->dev) {
 		pr_err("%s: Invalid component\n", __func__);
 		return -EINVAL;
 	}
-	rtd = substream->private_data;
 	lsm_dev = (struct lsm_char_dev *) dev_get_drvdata(component->dev);
 	if (!lsm_dev) {
 		pr_err("%s: platform data is NULL\n", __func__);
@@ -3756,6 +3759,10 @@ static int msm_lsm_comp_ioctl(struct snd_soc_component *comp,
 			      struct snd_pcm_substream *substream,
 			      unsigned int cmd, void *arg)
 {
+	/* The component API has no compat_ioctl, pick the 32-bit layout here */
+	if (_IOC_TYPE(cmd) == 'U' && in_compat_syscall())
+		return msm_lsm_ioctl_compat(substream, cmd, arg);
+
 	return msm_lsm_ioctl(substream, cmd, arg);
 }
 
