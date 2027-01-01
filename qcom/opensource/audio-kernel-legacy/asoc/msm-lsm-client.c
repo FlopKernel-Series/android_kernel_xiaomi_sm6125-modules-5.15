@@ -2300,7 +2300,7 @@ static int msm_lsm_ioctl_compat(struct snd_pcm_substream *substream,
 		struct snd_lsm_module_params_32 p_data_32;
 		struct snd_lsm_module_params p_data;
 		u8 *params32;
-		size_t expected_size = 0, count;
+		size_t stride, expected_size = 0, count;
 		struct lsm_params_info_32 *p_info_32 = NULL;
 		struct lsm_params_info_v2_32 *p_info_v2_32 = NULL;
 		struct lsm_params_info_v2 p_info;
@@ -2336,9 +2336,15 @@ static int msm_lsm_ioctl_compat(struct snd_pcm_substream *substream,
 			goto done;
 		}
 
-		expected_size = (cmd == SNDRV_LSM_SET_MODULE_PARAMS_32) ?
-					p_data.num_params * sizeof(struct lsm_params_info_32) :
-					p_data.num_params * sizeof(struct lsm_params_info_v2_32);
+		stride = (cmd == SNDRV_LSM_SET_MODULE_PARAMS_32) ?
+				sizeof(struct lsm_params_info_32) :
+				sizeof(struct lsm_params_info_v2_32);
+		/* userspace built against LSM uapi 0.3.1 has no model_id */
+		if (cmd == SNDRV_LSM_SET_MODULE_PARAMS_V2_32 && p_data.num_params &&
+		    p_data.data_size == p_data.num_params *
+				offsetof(struct lsm_params_info_v2_32, model_id))
+			stride = offsetof(struct lsm_params_info_v2_32, model_id);
+		expected_size = p_data.num_params * stride;
 
 		if (p_data.data_size != expected_size) {
 			dev_err(rtd->dev,
@@ -2395,13 +2401,14 @@ static int msm_lsm_ioctl_compat(struct snd_pcm_substream *substream,
 				/* set sound model id to 0 for backward compatibility */
 				p_info.model_id = 0;
 
-				if (LSM_REG_MULTI_SND_MODEL == p_info_v2_32->param_type ||
-				    LSM_DEREG_MULTI_SND_MODEL == p_info_v2_32->param_type ||
-				    LSM_MULTI_SND_MODEL_CONFIDENCE_LEVELS ==
-								p_info_v2_32->param_type)
+				if (stride == sizeof(*p_info_v2_32) &&
+				    (LSM_REG_MULTI_SND_MODEL == p_info_v2_32->param_type ||
+				     LSM_DEREG_MULTI_SND_MODEL == p_info_v2_32->param_type ||
+				     LSM_MULTI_SND_MODEL_CONFIDENCE_LEVELS ==
+								p_info_v2_32->param_type))
 					p_info.model_id = p_info_v2_32->model_id;
 
-				p_info_v2_32++;
+				p_info_v2_32 = (void *)p_info_v2_32 + stride;
 			}
 
 			err = msm_lsm_process_params(substream, &p_info);
