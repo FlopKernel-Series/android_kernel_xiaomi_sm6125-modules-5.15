@@ -2031,7 +2031,6 @@ enum {
 		_IOWR('U', 0x14, struct lsm_params_get_info_32),
 };
 
-#if IS_ENABLED(CONFIG_AUDIO_QGKI)
 static int msm_lsm_ioctl_compat(struct snd_pcm_substream *substream,
 			  unsigned int cmd, void __user *arg)
 {
@@ -2040,9 +2039,6 @@ static int msm_lsm_ioctl_compat(struct snd_pcm_substream *substream,
 	struct snd_soc_pcm_runtime *rtd;
 	int err = 0;
 	u32 size = 0;
-
-	if (PCM_RUNTIME_CHECK(substream))
-		return -ENXIO;
 
 	if (!substream || !substream->private_data) {
 		pr_err("%s: Invalid %s\n", __func__,
@@ -2538,9 +2534,8 @@ done:
 	mutex_unlock(&prtd->lsm_api_lock);
 	return err;
 }
-#endif /* CONFIG_AUDIO_QGKI */
 #else
-#define msm_lsm_ioctl_compat NULL
+#define msm_lsm_ioctl_compat msm_lsm_ioctl
 #endif
 
 static int msm_lsm_ioctl(struct snd_pcm_substream *substream,
@@ -3757,6 +3752,10 @@ static int msm_lsm_comp_ioctl(struct snd_soc_component *comp,
 			      struct snd_pcm_substream *substream,
 			      unsigned int cmd, void *arg)
 {
+	/* The component API has no compat_ioctl, pick the 32-bit layout here */
+	if (_IOC_TYPE(cmd) == 'U' && in_compat_syscall())
+		return msm_lsm_ioctl_compat(substream, cmd, arg);
+
 	return msm_lsm_ioctl(substream, cmd, arg);
 }
 
